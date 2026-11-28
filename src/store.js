@@ -109,6 +109,7 @@ export class Store {
     this.sends = {};
     this.state = {}; // interne Merker (z. B. letzter automatischer Versand)
     this.queue = Promise.resolve();
+    this.writeError = ''; // gesetzt, solange im Datenordner nicht gespeichert werden kann
   }
 
   async load() {
@@ -120,7 +121,31 @@ export class Store {
     this.state = sends._state ?? {};
     delete sends._state;
     this.sends = sends;
+    await this.checkWritable();
     return this;
+  }
+
+  /** Beim Start prüfen, ob im Datenordner gespeichert werden kann – sonst gingen alle Änderungen beim Neustart verloren. */
+  async checkWritable() {
+    const probe = path.join(this.dir, `.schreibtest.${process.pid}.tmp`);
+    try {
+      await fs.writeFile(probe, '', { mode: 0o600 });
+      await fs.rm(probe, { force: true });
+      this.writeError = '';
+    } catch (err) {
+      this.writeError = this.describeWriteError(err);
+      console.error(`Achtung: ${this.writeError}`);
+    }
+  }
+
+  /** Verständliche Meldung für einen Fehler beim Schreiben. */
+  describeWriteError(err) {
+    if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS') {
+      const who = typeof process.getuid === 'function' ? ` (rss läuft als Benutzer ${process.getuid()}:${process.getgid()})` : '';
+      return `Keine Schreibrechte im Datenordner ${this.dir}${who}. Änderungen gehen beim Neustart verloren. Unter Docker muss der Ordner dem Benutzer RSS_UID:RSS_GID gehören (Synology meist 1026:100).`;
+    }
+    if (err.code === 'ENOSPC') return `Kein Speicherplatz mehr im Datenordner ${this.dir}. Änderungen gehen beim Neustart verloren.`;
+    return `Speichern im Datenordner ${this.dir} fehlgeschlagen (${err.message}). Änderungen gehen beim Neustart verloren.`;
   }
 
   async read(name, fallback) {
@@ -139,8 +164,15 @@ export class Store {
     // Ein Fehler beim vorigen Schreiben hält die folgenden nicht auf
     this.queue = this.queue.catch(() => {}).then(async () => {
       const tmp = `${file}.${process.pid}.tmp`;
-      await fs.writeFile(tmp, json, { mode: 0o600 });
-      await fs.rename(tmp, file);
+      try {
+        await fs.writeFile(tmp, json, { mode: 0o600 });
+        await fs.rename(tmp, file);
+        this.writeError = '';
+      } catch (err) {
+        await fs.rm(tmp, { force: true }).catch(() => {});
+        this.writeError = this.describeWriteError(err);
+        throw new UserError('Speichern fehlgeschlagen – siehe Hinweis oben.', 500);
+      }
     });
     return this.queue;
   }

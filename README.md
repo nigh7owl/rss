@@ -114,7 +114,7 @@ RSS_TZ=Europe/Berlin
 RSS_PASSWORD=
 ```
 
-Der Container läuft als `RSS_UID:RSS_GID` (Standard 1000:1000); diesem Benutzer muss `RSS_DIR` gehören. Laufen Books und RSS in derselben Compose-Umgebung, ist die Adresse von Books der Dienstname, z. B. `http://books:3000`.
+Der Container läuft als `RSS_UID:RSS_GID` (Standard 1000:1000); diesem Benutzer muss `RSS_DIR` gehören. Darf RSS dort nicht schreiben, zeigt jede Seite einen Hinweis mit dem Benutzer, als der RSS läuft – Änderungen gingen sonst beim Neustart verloren. Abhilfe z. B. `sudo chown -R 1026:100 /pfad/zu/rss-daten` oder `RSS_UID`/`RSS_GID` passend setzen. Laufen Books und RSS in derselben Compose-Umgebung, ist die Adresse von Books der Dienstname, z. B. `http://books:3000`.
 
 ## Daten
 

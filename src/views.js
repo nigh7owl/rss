@@ -94,7 +94,7 @@ export function layout(ctx, { title, body, left = '', right = '', active = '' })
 </header>
 <div class="layout${tri ? ' tri' : ''}">
   ${tri ? `<aside class="sidebar sidebar-left">${left}</aside>` : ''}
-  <main class="content">${body}</main>
+  <main class="content">${ctx.store?.writeError ? `<div class="flash warning" role="alert">${h(ctx.store.writeError)}</div>` : ''}${body}</main>
   ${tri ? `<aside class="sidebar sidebar-right">${right}</aside>` : ''}
 </div>
 <script src="/static/app.js" defer></script>

@@ -93,3 +93,27 @@ test('Passwort per RSS_PASSWORD', async (t) => {
   assert.equal((await fetch(`${url}/feeds`, { headers: auth })).status, 200);
   assert.equal((await fetch(`${url}/feeds`, { headers: { Authorization: `Basic ${Buffer.from('x:falsch').toString('base64')}` } })).status, 401);
 });
+
+test('Datenordner nicht beschreibbar: klare Meldung statt „unerwarteter Fehler“, Hinweis auf jeder Seite', async (t) => {
+  const feed = await testServer(() => ({ headers: { 'Content-Type': 'application/rss+xml' }, body: RSS }));
+  t.after(feed.close);
+  const { url, post, store } = await start(t, { keepDays: 3650 });
+  // Datenordner durch eine Datei ersetzen – so scheitert das Schreiben auch, wenn die Tests als root laufen
+  const fs = await import('node:fs/promises');
+  const blocked = `${store.dir}/kein-ordner`;
+  await fs.writeFile(blocked, '');
+  store.dir = blocked;
+  await store.checkWritable();
+  assert.match(store.writeError, /Speichern im Datenordner .*kein-ordner fehlgeschlagen/);
+  const page = await (await fetch(`${url}/feeds`)).text();
+  assert.match(page, /class="flash warning" role="alert">Speichern im Datenordner/);
+  const res = await post('/feeds', { url: `${feed.url}/rss` });
+  assert.equal(res.status, 500);
+  const html = await res.text();
+  assert.match(html, /Speichern fehlgeschlagen – siehe Hinweis oben/);
+  assert.doesNotMatch(html, /unerwarteter Fehler/);
+  // Klappt das Schreiben wieder, verschwindet der Hinweis
+  store.dir = blocked.replace(/\/kein-ordner$/, '');
+  await store.saveFeeds();
+  assert.equal(store.writeError, '');
+});

@@ -9,6 +9,7 @@ Hier steht alles, was bei der Arbeit an rss zu beachten ist, und was für die Zu
 - Oberfläche, Texte, Commit-Nachrichten und Dokumentation sind auf Deutsch.
 - Jeder Pull Request erhöht die Version in `package.json` und `package-lock.json` (SemVer, z. B. per `npm version <x.y.z> --no-git-tag-version`) und nennt sie im PR-Titel und im Abschnitt „Version“ der Vorlage `.github/pull_request_template.md`. Solange rss in der Beta ist (0.x), erhöhen auch inkompatible Änderungen nur die Minor-Version.
 - Vor dem Pushen `npm test` ausführen.
+- Kann rss im Datenordner nicht schreiben, prüft `Store.checkWritable` das schon beim Start; `store.writeError` erscheint dann als Hinweis oben auf jeder Seite (`layout`), Schreibfehler sind `UserError` mit klarer Meldung statt „unerwarteter Fehler“.
 - rss bleibt klein: keine Datenbank (JSON-Dateien im Datenordner, `src/store.js`), keine Konten, kein Build-Schritt, nur zwei Abhängigkeiten (`express`, `fast-xml-parser`).
 
 ### Design
