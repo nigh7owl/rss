@@ -3,7 +3,8 @@
 
 import { createRequire } from 'node:module';
 import { addDays, longDay, relativeDay, stamp, timeOf, germanDay } from './days.js';
-import { groupByFeed } from './summary.js';
+import { groupItems, feedName, sortCategories } from './summary.js';
+import { fulltextHtml } from './fulltext.js';
 
 const { version: APP_VERSION } = createRequire(import.meta.url)('../package.json');
 export { APP_VERSION };
@@ -41,6 +42,9 @@ const ICON_PATHS = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M10.9 12.1 21 2M15 8l3 3M18 5l3 3"/>',
   palette: '<path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4.5 4H15a2 2 0 0 0-1.5 3.3A1.6 1.6 0 0 1 12 22z"/><circle cx="7.5" cy="10.5" r="1.2"/><circle cx="12" cy="7" r="1.2"/><circle cx="16.5" cy="10.5" r="1.2"/>',
   book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  doc: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4z"/>',
   warning: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
 };
 
@@ -102,23 +106,82 @@ export function layout(ctx, { title, body, left = '', right = '', active = '' })
 </html>`;
 }
 
+// ------------------------------------------------------------------ Hilfen
+
+const field = (name, label, value, { type = 'text', hint = '', attrs = '' } = {}) =>
+  `<label for="f-${name}">${label}</label><input id="f-${name}" type="${type}" name="${name}" value="${h(value)}" ${attrs}>${hint ? `<p class="hint">${hint}</p>` : ''}`;
+const check = (name, label, on, hint = '') =>
+  `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? ' checked' : ''}><span>${label}</span></label>${hint ? `<p class="hint">${hint}</p>` : ''}`;
+
+
+/** „vor 10 Min.“, „vor 3 Std.“ – älter als ein Tag: Datum und Uhrzeit. */
+export function ago(ms, now, tz) {
+  if (!ms) return 'noch nie';
+  const min = Math.round((now - ms) / 60_000);
+  if (min < 1) return 'gerade eben';
+  if (min < 60) return `vor ${min} Min.`;
+  if (min < 24 * 60) return `vor ${Math.round(min / 60)} Std.`;
+  return stamp(ms, tz);
+}
+
+const shortTitleFmt = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+/** Kurzer Tagestitel fürs Handy: „Sa., 28. Nov.“ */
+const shortTitle = (day) => shortTitleFmt.format(new Date(`${day}T12:00:00Z`));
+
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+};
+
+/** Kategorie in Adressen: Name, „-“ für „ohne Kategorie“. */
+const catParam = (cat) => (cat === null ? '' : `?kategorie=${encodeURIComponent(cat === '' ? '-' : cat)}`);
+const catLabel = (cat) => (cat === '' ? 'Ohne Kategorie' : cat);
+const dayHref = (day, cat = null) => `/tag/${day}${catParam(cat)}`;
+
+/** Automatischer Versand als Satz für die Seitenleiste. */
+function scheduleText(settings, state, now) {
+  if (settings.sendMode === 'interval') {
+    const next = state.lastAutoSendAt ? state.lastAutoSendAt + settings.sendHours * 3_600_000 : 0;
+    const when = next > now ? ` · nächster gegen ${timeOf(next, settings.timezone)} Uhr` : '';
+    return `Automatisch ${settings.sendHours === 1 ? 'jede Stunde' : `alle ${settings.sendHours} Stunden`}${when}`;
+  }
+  return `Automatisch täglich um ${settings.sendTime} Uhr`;
+}
+
 // ------------------------------------------------------------------ Tage
 
-/** Linke Leiste: die letzten Tage mit Meldungen (heute immer). */
-function dayList(ctx, current) {
+/** Linke Leiste: Kategorien (wenn es welche gibt) und die letzten Tage mit Meldungen (heute immer). */
+function dayList(ctx, current, cat) {
   const { counts, today } = ctx;
   const days = [...new Set([today, ...Object.keys(counts)])].sort().reverse().slice(0, 21);
   if (!days.includes(current)) days.push(current);
   const rows = days
     .sort()
     .reverse()
-    .map((d) => `<li><a href="/tag/${d}"${d === current ? ' class="current" aria-current="page"' : ''}><span class="toc-t">${h(relativeDay(d, today))}</span><span class="toc-sub-count">${counts[d] ?? 0}</span></a></li>`)
+    .map((d) => `<li><a href="${h(dayHref(d, cat))}"${d === current ? ' class="current" aria-current="page"' : ''}><span class="toc-t">${h(relativeDay(d, today))}</span><span class="toc-sub-count">${counts[d] ?? 0}</span></a></li>`)
     .join('');
   return `<nav class="toc-box" aria-label="Tage"><div class="toc-head">${icon('calendar')}<strong>Tage</strong><span class="toc-count">${Object.keys(counts).length}</span></div><ol>${rows}</ol></nav>`;
 }
 
-/** Rechte Leiste: Aktionen und Stand der Lieferung an Books. */
-function dayActions(ctx, day) {
+/** Kategorien mit Zählern für den Tag: als Kasten (Seitenleiste) und als Pillen (schmale Bildschirme). */
+function categoryNav(day, groups, total, cat) {
+  const entries = [[null, 'Alle', total], ...groups.map((g) => [g.category, catLabel(g.category), g.count])];
+  if (cat !== null && !groups.some((g) => g.category === cat)) entries.push([cat, catLabel(cat), 0]);
+  const on = (c) => c === cat;
+  const box = `<nav class="toc-box cat-box" aria-label="Kategorien"><div class="toc-head">${icon('folder')}<strong>Kategorien</strong><span class="toc-count">${groups.filter((g) => g.category).length}</span></div><ol>${entries
+    .map(([c, label, n]) => `<li><a href="${h(dayHref(day, c))}"${on(c) ? ' class="current" aria-current="page"' : ''}><span class="toc-t">${h(label)}</span><span class="toc-sub-count">${n}</span></a></li>`)
+    .join('')}</ol></nav>`;
+  const chips = `<nav class="chips" aria-label="Kategorien">${entries
+    .map(([c, label, n]) => `<a href="${h(dayHref(day, c))}"${on(c) ? ' class="on" aria-current="page"' : ''}>${h(label)}<span>${n}</span></a>`)
+    .join('')}</nav>`;
+  return { box, chips };
+}
+
+/** Rechte Leiste: Aktionen, Stand der Lieferung an Books und Feeds mit Fehlern. */
+function dayActions(ctx, day, back) {
   const { settings, store } = ctx;
   const sent = store.sends[day];
   const connected = Boolean(settings.booksUrl && settings.booksToken);
@@ -127,107 +190,214 @@ function dayActions(ctx, day) {
   else if (!sent) status = `<p>${icon('clock')}<span>Für diesen Tag noch nicht gesendet.</span></p>`;
   else if (!sent.ok) status = `<p class="warn">${icon('warning')}<span>Fehler am ${h(stamp(sent.at, settings.timezone))}: ${h(sent.error)}</span></p>`;
   else {
-    status = `<p>${icon('check')}<span>Gesendet am ${h(stamp(sent.at, settings.timezone))} · ${h(plural(sent.count, 'Meldung', 'Meldungen'))}${sent.changed ? '' : ' · unverändert'}</span></p>
+    status = `<p>${icon('check')}<span>Gesendet ${h(ago(sent.at, ctx.now, settings.timezone))} · ${h(plural(sent.count, 'Meldung', 'Meldungen'))}${sent.changed ? '' : ' · unverändert'}</span></p>
       ${sent.href ? `<p>${icon('external')}<a href="${h(sent.href)}" target="_blank" rel="noopener">In Books öffnen</a></p>` : ''}`;
   }
-  const auto = connected && settings.autoSend ? `<p>${icon('clock')}<span>Automatisch täglich um ${h(settings.sendTime)} Uhr</span></p>` : '';
+  const auto = connected && settings.autoSend ? `<p>${icon('clock')}<span>${h(scheduleText(settings, store.state, ctx.now))}</span></p>` : '';
+  const broken = store.feeds.filter((f) => f.error);
+  const errors = broken.length
+    ? `<div class="panel"><h4>${icon('warning')}Feeds</h4>${broken
+        .map((f) => `<p class="warn">${icon('warning')}<span><a href="/feeds/${h(f.id)}">${h(feedName(f))}</a>: ${h(f.error)}</span></p>`)
+        .join('')}</div>`
+    : '';
   return `<div class="panel actions-panel">
     <h4>Aktionen</h4>
     <div class="actions">
-      ${connected ? postButton(`/tag/${day}/senden`, 'An Books senden', { cls: 'btn primary', ico: 'send' }) : ''}
+      ${connected ? postButton(`/tag/${day}/senden`, 'An Books senden', { cls: 'btn primary', ico: 'send', back }) : ''}
       <a class="btn" href="/markdown/${day}" download>${icon('download')}<span>Markdown herunterladen</span></a>
     </div>
     <div class="actions">
-      ${postButton('/abrufen', 'Feeds jetzt abrufen', { ico: 'refresh', back: `/tag/${day}` })}
+      ${postButton('/abrufen', 'Feeds jetzt abrufen', { ico: 'refresh', back })}
     </div>
   </div>
   <div class="panel books-panel">
     <h4>${icon('book')}Books</h4>
     ${status}${auto}
-  </div>`;
+  </div>${errors}`;
 }
 
-export function dayView(ctx, day, { markdown, msg }) {
-  const { store, settings, today } = ctx;
-  const items = store.itemsOfDay(day);
-  const groups = groupByFeed(items, store.feeds);
+/** Eine Meldung als Zeile: Uhrzeit, Titel (Link zum Original), optional Feed-Pille, Kurztext und Volltext-Link. */
+function itemRow(item, tz, { feed = null } = {}) {
+  const pill = feed ? `<span class="item-feed">${h(feedName(feed))}</span>` : '';
+  const line = `<span class="item-line"><span class="item-time">${h(timeOf(item.time, tz))}</span><span class="item-t">${h(item.title)}</span>${pill}</span>`;
+  const sum = item.summary && item.summary !== item.title ? `<span class="item-sum">${h(item.summary)}</span>` : '';
+  const main = item.link
+    ? `<a class="item" href="${h(item.link)}" target="_blank" rel="noopener noreferrer">${line}${sum}</a>`
+    : `<span class="item">${line}${sum}</span>`;
+  const full = item.content ? `<a class="item-full" href="/meldung/${h(item.id)}" title="Volltext lesen">${icon('doc')}<span class="sr">Volltext lesen</span></a>` : '';
+  return `<li>${main}${full}</li>`;
+}
+
+/** Kasten eines Feeds (einklappbar). */
+function feedBox(feed, items, tz) {
+  const off = feed.inSummary === false ? '<span class="pill">nicht in Books</span>' : '';
+  return `<details class="toc-box feed-box" open><summary class="toc-head">${icon('chevron', 'chev')}<strong>${h(feedName(feed))}</strong>${off}<span class="toc-count">${items.length}</span></summary><ol>${items
+    .map((i) => itemRow(i, tz))
+    .join('')}</ol></details>`;
+}
+
+export function dayView(ctx, day, { markdown, msg, category = null }) {
+  const { store, settings, today, now } = ctx;
   const tz = settings.timezone;
-  const prev = addDays(day, -1);
-  const next = addDays(day, 1);
-  const nav = `<a class="btn" href="/tag/${prev}" title="Vortag">${icon('chevron-left')}<span class="sr">Vortag</span></a>${
-    day < today ? `<a class="btn" href="/tag/${next}" title="Folgetag">${icon('chevron')}<span class="sr">Folgetag</span></a>` : ''}${
-    day !== today ? `<a class="btn" href="/tag/${today}">Heute</a>` : ''}`;
-  const last = store.state.lastRefresh ? ` · abgerufen ${h(stamp(store.state.lastRefresh, tz))}` : '';
+  const items = store.itemsOfDay(day);
+  const groups = groupItems(items, store.feeds);
+  const named = store.categories().length > 0;
+  const cat = named ? category : null;
+  const shown = cat === null ? groups : groups.filter((g) => g.category === cat);
+  const shownItems = shown.flatMap((g) => g.feeds.flatMap((f) => f.items)).sort((a, b) => a.time - b.time);
+  const feedCount = shown.reduce((n, g) => n + g.feeds.length, 0);
+  const back = dayHref(day, cat);
+
+  const nav = `<a class="btn" href="${h(dayHref(addDays(day, -1), cat))}" title="Vortag">${icon('chevron-left')}<span class="sr">Vortag</span></a>${
+    day < today ? `<a class="btn" href="${h(dayHref(addDays(day, 1), cat))}" title="Folgetag">${icon('chevron')}<span class="sr">Folgetag</span></a>` : ''}${
+    day !== today ? `<a class="btn" href="${h(dayHref(today, cat))}">Heute</a>` : ''}`;
+  const last = store.state.lastRefresh ? ` · abgerufen ${h(ago(store.state.lastRefresh, now, tz))}` : '';
+  const meta =
+    cat === null
+      ? `${h(plural(items.length, 'Meldung', 'Meldungen'))} · ${h(plural(feedCount, 'Feed', 'Feeds'))}${last}`
+      : `${h(catLabel(cat))} · ${h(plural(shownItems.length, 'Meldung', 'Meldungen'))} aus ${h(plural(feedCount, 'Feed', 'Feeds'))} · <a href="${h(dayHref(day))}">alle Kategorien</a>`;
+
   let content;
   if (!store.feeds.length) content = emptyNote('Noch keine Feeds abonniert – <a href="/feeds">Feed hinzufügen</a>.', 'rss');
-  else if (!groups.length) content = emptyNote('An diesem Tag gibt es keine Meldungen.', 'check');
+  else if (!shownItems.length) content = emptyNote(cat === null ? 'An diesem Tag gibt es keine Meldungen.' : `An diesem Tag gibt es in „${h(catLabel(cat))}“ keine Meldungen.`, 'check');
   else {
-    content = groups
-      .map(({ feed, items: list }) => {
-        const rows = list
-          .map((i) => {
-            const title = `<span class="item-time">${h(timeOf(i.time, tz))}</span><span class="item-t">${h(i.title)}</span>`;
-            const sum = i.summary && i.summary !== i.title ? `<span class="item-sum">${h(i.summary)}</span>` : '';
-            return `<li>${i.link ? `<a href="${h(i.link)}" target="_blank" rel="noopener noreferrer">` : '<span class="item-row">'}<span class="item-line">${title}</span>${sum}${i.link ? '</a>' : '</span>'}</li>`;
-          })
-          .join('');
-        const head = `${icon('rss')}<strong>${h(feed.title)}</strong><span class="toc-count">${list.length}</span>`;
-        return `<section class="toc-box feed-box">${feed.site ? `<a class="toc-head" href="${h(feed.site)}" target="_blank" rel="noopener noreferrer">${head}</a>` : `<div class="toc-head">${head}</div>`}<ol>${rows}</ol></section>`;
+    // Nach Feeds: je Kategorie eine Zwischenüberschrift, darunter die Feeds
+    const byFeed = shown
+      .map((g) => {
+        const head = named && cat === null
+          ? `<h2 class="cat-title">${h(catLabel(g.category))}<span class="toc-count">${g.count}</span><a class="more" href="${h(dayHref(day, g.category))}">nur diese Kategorie</a></h2>`
+          : '';
+        return head + g.feeds.map((f) => feedBox(f.feed, f.items, tz)).join('');
       })
       .join('');
+    // Nach Uhrzeit: je Kategorie eine Liste, der Feed als Pille
+    const timeBox = (label, list) =>
+      `<section class="toc-box feed-box"><div class="toc-head">${icon(named ? 'folder' : 'clock')}<strong>${h(label)}</strong><span class="toc-count">${list.length}</span></div><ol>${list
+        .map((i) => itemRow(i, tz, { feed: store.feed(i.feed) }))
+        .join('')}</ol></section>`;
+    const byTime = named
+      ? shown.map((g) => timeBox(catLabel(g.category), g.feeds.flatMap((f) => f.items).sort((a, b) => a.time - b.time))).join('')
+      : timeBox('Alle Meldungen', shownItems);
+    const seg = (key, options) =>
+      `<div class="seg" role="group">${options.map(([value, label]) => `<button type="button" data-set="${key}:${value}">${label}</button>`).join('')}</div>`;
+    const toolbar = `<div class="toolbar">${seg('view', [['feeds', 'Nach Feeds'], ['zeit', 'Nach Uhrzeit']])}${seg('text', [['kompakt', 'Kompakt'], ['voll', 'Mit Kurztext']])}</div>`;
+    content = `${toolbar}<div class="by-feed">${byFeed}</div><div class="by-time">${byTime}</div>`;
   }
+  const cats = named ? categoryNav(day, groups, items.length, cat) : { box: '', chips: '' };
   const preview = store.feeds.length
     ? `<details class="md-preview"><summary>Markdown für Books ansehen</summary><pre>${h(markdown)}</pre></details>`
     : '';
+  const title = `<span class="long-day">${h(longDay(day))}</span><span class="short-day">${h(shortTitle(day))}</span>`;
   const body = `${flash(msg)}
-  ${pageHead({ title: h(longDay(day)), meta: `${h(plural(items.length, 'Meldung', 'Meldungen'))} · ${h(plural(groups.length, 'Feed', 'Feeds'))}${last}`, actions: nav })}
+  ${pageHead({ title, meta, actions: nav })}
+  ${cats.chips}
   ${content}
   ${preview}`;
-  return layout(ctx, { title: germanDay(day), body, left: dayList(ctx, day), right: dayActions(ctx, day), active: 'tag' });
+  return layout(ctx, { title: germanDay(day), body, left: `<div>${cats.box}${dayList(ctx, day, cat)}</div>`, right: dayActions(ctx, day, back), active: 'tag' });
+}
+
+// ------------------------------------------------------------------ Meldung (Volltext)
+
+export function itemView(ctx, item) {
+  const { store, settings } = ctx;
+  const tz = settings.timezone;
+  const feed = store.feed(item.feed);
+  const text = item.content ? fulltextHtml(item.content, item.link) : '';
+  const actions = `${item.link ? `<a class="btn" href="${h(item.link)}" target="_blank" rel="noopener noreferrer">${icon('external')}<span>Original öffnen</span></a>` : ''}`;
+  const body = `<p class="crumb"><a href="${h(dayHref(item.day))}">${icon('chevron-left')}${h(longDay(item.day))}</a></p>
+  ${pageHead({ title: h(item.title), meta: `${h(feedName(feed))} · ${h(stamp(item.time, tz))} Uhr`, actions })}
+  <article class="fulltext">${text || `<p>${h(item.summary || 'Für diese Meldung liefert der Feed keinen Text.')}</p>`}</article>`;
+  return layout(ctx, { title: item.title, body, active: 'tag' });
 }
 
 // ------------------------------------------------------------------ Feeds
 
-export function feedsView(ctx, { msg, value = '' }) {
-  const { store, settings } = ctx;
+const categoryList = (store) => `<datalist id="kategorien">${store.categories().map((c) => `<option value="${h(c)}">`).join('')}</datalist>`;
+
+export function feedsView(ctx, { msg, value = '', category = '' }) {
+  const { store, settings, now } = ctx;
   const tz = settings.timezone;
   const counts = {};
   for (const i of store.items) counts[i.feed] = (counts[i.feed] ?? 0) + 1;
-  const feeds = [...store.feeds].sort((a, b) => a.title.localeCompare(b.title, 'de', { sensitivity: 'base' }));
-  const rows = feeds
-    .map((f) => `<li class="feed-row">
+  const named = store.categories().length > 0;
+  const byCat = new Map();
+  for (const f of store.feeds) {
+    const c = String(f.category ?? '').trim();
+    if (!byCat.has(c)) byCat.set(c, []);
+    byCat.get(c).push(f);
+  }
+  const row = (f) => {
+    const meta = f.error
+      ? `Abruf ${h(ago(f.lastFetch, now, tz))} fehlgeschlagen: ${h(f.error)}`
+      : `<span class="host">${h(hostOf(f.site || f.url))}</span> · ${h(plural(counts[f.id] ?? 0, 'Meldung', 'Meldungen'))} · abgerufen ${h(ago(f.lastOk, now, tz))}`;
+    const pills = `${f.inSummary === false ? '<span class="pill">nicht in Books</span>' : ''}${f.fulltext ? '<span class="pill">Volltext an Books</span>' : ''}`;
+    return `<li class="feed-row${f.error ? ' err' : ''}">
       <div class="feed-main">${icon(f.error ? 'warning' : 'rss')}<div>
-        <strong>${f.site ? `<a href="${h(f.site)}" target="_blank" rel="noopener noreferrer">${h(f.title)}</a>` : h(f.title)}</strong>
-        <span class="muted small feed-url">${h(f.url)}</span>
-        ${f.error ? `<span class="small warn">Letzter Abruf ${h(stamp(f.lastFetch, tz))}: ${h(f.error)}</span>` : `<span class="muted small">${h(plural(counts[f.id] ?? 0, 'Meldung', 'Meldungen'))} · abgerufen ${h(stamp(f.lastOk, tz))}</span>`}
-      </div></div>
-      ${postButton(`/feeds/${f.id}/entfernen`, 'Entfernen', { cls: 'btn small danger-text', ico: 'trash', title: `„${f.title}“ abbestellen und seine Meldungen löschen` })}
-    </li>`)
+        <strong><a href="/feeds/${h(f.id)}">${h(feedName(f))}</a></strong>
+        <span class="small meta">${meta}</span>
+      </div></div>${pills}
+      <a class="btn small" href="/feeds/${h(f.id)}">${icon('edit')}<span>Bearbeiten</span></a>
+    </li>`;
+  };
+  const boxes = sortCategories([...byCat.keys()])
+    .map((c) => {
+      const list = byCat.get(c).sort((a, b) => feedName(a).localeCompare(feedName(b), 'de', { sensitivity: 'base' }));
+      const label = named ? catLabel(c) : 'Abonniert';
+      return `<section class="toc-box"><div class="toc-head">${icon(named ? 'folder' : 'rss')}<strong>${h(label)}</strong><span class="toc-count">${list.length}</span></div><ul class="feed-list">${list.map(row).join('')}</ul></section>`;
+    })
     .join('');
-  const list = feeds.length
-    ? `<section class="toc-box"><div class="toc-head">${icon('rss')}<strong>Abonniert</strong><span class="toc-count">${feeds.length}</span></div><ul class="feed-list">${rows}</ul></section>`
-    : emptyNote('Noch keine Feeds. Trage oben die Adresse eines Feeds oder einer Webseite ein.', 'rss');
+  const broken = store.feeds.filter((f) => f.error);
+  const warning = broken.length
+    ? `<div class="flash warning">${h(plural(broken.length, 'Feed', 'Feeds'))} mit Fehler: ${broken.map((f) => `<a href="/feeds/${h(f.id)}">${h(feedName(f))}</a> – ${h(f.error)}`).join(' · ')}</div>`
+    : '';
+  const list = store.feeds.length ? boxes : emptyNote('Noch keine Feeds. Trage oben die Adresse eines Feeds oder einer Webseite ein.', 'rss');
+  const catMeta = named ? ` in ${h(plural(store.categories().length, 'Kategorie', 'Kategorien'))}` : '';
   const body = `${flash(msg)}
   ${pageHead({
     title: 'Feeds',
-    meta: `${h(plural(feeds.length, 'Feed', 'Feeds'))} · ${h(plural(store.items.length, 'Meldung', 'Meldungen'))} · alle ${h(settings.refreshMinutes)} Minuten abgerufen`,
-    actions: feeds.length ? postButton('/abrufen', 'Jetzt abrufen', { ico: 'refresh', back: '/feeds' }) : '',
+    meta: `${h(plural(store.feeds.length, 'Feed', 'Feeds'))}${catMeta} · ${h(plural(store.items.length, 'Meldung', 'Meldungen'))} · alle ${h(settings.refreshMinutes)} Minuten abgerufen`,
+    actions: store.feeds.length ? postButton('/abrufen', 'Jetzt abrufen', { ico: 'refresh', back: '/feeds' }) : '',
   })}
+  ${warning}
   <form class="add-feed" method="post" action="/feeds">
     <label for="feed-url" class="sr">Adresse des Feeds oder der Webseite</label>
     <input id="feed-url" type="url" name="url" value="${h(value)}" placeholder="https://… (Feed oder Webseite)" required autocomplete="off">
+    <label for="feed-cat" class="sr">Kategorie (optional)</label>
+    <input id="feed-cat" class="cat-in" name="category" value="${h(category)}" list="kategorien" placeholder="Kategorie" maxlength="40" autocomplete="off">
     <button class="btn primary" type="submit">${icon('plus')}<span>Hinzufügen</span></button>
   </form>
+  ${categoryList(store)}
   ${list}`;
   return layout(ctx, { title: 'Feeds', body, active: 'feeds' });
 }
 
-// ------------------------------------------------------------------ Einstellungen
+export function feedEditView(ctx, feed, { msg } = {}) {
+  const { store, settings } = ctx;
+  const items = store.items.filter((i) => i.feed === feed.id);
+  const withText = items.filter((i) => i.content).length;
+  const cats = store.categories();
+  const textHint = items.length
+    ? `${withText === 0 ? 'Bisher hat keine Meldung dieses Feeds einen Volltext.' : `${withText} von ${items.length} Meldungen dieses Feeds ${withText === 1 ? 'hat' : 'haben'} einen Volltext.`} In rss lässt er sich immer lesen; mit diesem Schalter kommt er auch in die Zusammenfassung (die Seite wird dadurch länger).`
+    : 'Liefert der Feed den ganzen Artikel mit, kommt er in die Zusammenfassung.';
+  const body = `<div class="form-card">
+  <h1>${icon('rss')}Feed bearbeiten</h1>
+  ${flash(msg)}
+  <form method="post" action="/feeds/${h(feed.id)}">
+    ${field('name', 'Name', feed.name || feed.title, { attrs: `maxlength="80" placeholder="${h(feed.title)}"`, hint: `So heißt der Feed in rss und in der Zusammenfassung. Im Feed selbst: „${h(feed.title)}“.` })}
+    ${field('category', 'Kategorie', feed.category ?? '', { attrs: 'maxlength="40" list="kategorien" autocomplete="off"', hint: `Leer lassen für „ohne Kategorie“. Eine neue Kategorie einfach eintippen.${cats.length ? ` Vorhanden: ${cats.map(h).join(', ')}.` : ''}` })}
+    ${categoryList(store)}
+    ${check('inSummary', 'In die Tageszusammenfassung für Books aufnehmen', feed.inSummary !== false)}
+    ${check('fulltext', 'Volltext an Books senden, sofern der Feed ihn liefert', Boolean(feed.fulltext), textHint)}
+    <label>Adresse</label><div class="readonly">${h(feed.url)}</div>
+    <p class="hint">${h(plural(items.length, 'Meldung', 'Meldungen'))} · zuletzt abgerufen ${h(stamp(feed.lastOk, settings.timezone))} · abonniert seit ${h(stamp(feed.added, settings.timezone))}${feed.error ? `<br><span class="warn">Letzter Abruf fehlgeschlagen: ${h(feed.error)}</span>` : ''}</p>
+    <div class="actions form-actions"><button class="btn primary" type="submit">${icon('check')}<span>Speichern</span></button><a class="btn" href="/feeds">Abbrechen</a></div>
+  </form>
+  <div class="danger-zone"><p>Abbestellen löscht auch ${items.length === 1 ? 'die eine Meldung' : `die ${items.length} Meldungen`} dieses Feeds.</p>${postButton(`/feeds/${feed.id}/entfernen`, 'Abbestellen', { cls: 'btn small danger-text', ico: 'trash' })}</div>
+</div>`;
+  return layout(ctx, { title: `${feedName(feed)} bearbeiten`, body, active: 'feeds' });
+}
 
-const field = (name, label, value, { type = 'text', hint = '', attrs = '' } = {}) =>
-  `<label for="f-${name}">${label}</label><input id="f-${name}" type="${type}" name="${name}" value="${h(value)}" ${attrs}>${hint ? `<p class="hint">${hint}</p>` : ''}`;
-const check = (name, label, on, hint = '') =>
-  `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? ' checked' : ''}><span>${label}</span></label>${hint ? `<p class="hint">${hint}</p>` : ''}`;
+// ------------------------------------------------------------------ Einstellungen
 
 export function settingsView(ctx, { msg, info = null }) {
   const s = ctx.settings;
@@ -252,8 +422,13 @@ export function settingsView(ctx, { msg, info = null }) {
     ${field('appUrl', 'Eigene Adresse (optional)', s.appUrl, { type: 'url', attrs: 'placeholder="http://nas:3001"', hint: 'Dann zeigt Books „Original öffnen“ mit einem Link auf den Tag hier.' })}
 
     <h2>${icon('clock')}Zeitplan</h2>
-    ${check('autoSend', 'Jeden Tag automatisch an Books senden', s.autoSend, 'Sendet den Tag und – für Nachzügler – den Vortag. Läuft das Programm zur Uhrzeit nicht, wird beim nächsten Start nachgeholt.')}
-    ${field('sendTime', 'Uhrzeit', s.sendTime, { type: 'time' })}
+    ${check('autoSend', 'Automatisch an Books senden', s.autoSend)}
+    <fieldset class="choice">
+      <legend class="sr">Wann senden</legend>
+      <label class="check"><input type="radio" name="sendMode" value="daily"${s.sendMode !== 'interval' ? ' checked' : ''}><span>Einmal am Tag um</span><input class="inline-in" type="time" name="sendTime" value="${h(s.sendTime)}" aria-label="Uhrzeit"><span>Uhr</span></label>
+      <label class="check"><input type="radio" name="sendMode" value="interval"${s.sendMode === 'interval' ? ' checked' : ''}><span>Alle</span><input class="inline-in num" type="number" name="sendHours" min="1" max="24" value="${h(s.sendHours)}" aria-label="Stunden"><span>Stunden</span></label>
+    </fieldset>
+    <p class="hint">Einmal am Tag: sendet den Tag und – für Nachzügler – den Vortag. Alle … Stunden: sendet den laufenden Tag immer wieder, beim ersten Mal nach Mitternacht auch den Vortag; Books legt nur dann eine neue Version an, wenn sich etwas geändert hat. Läuft das Programm zur Zeit des Versands nicht, wird beim nächsten Start nachgeholt.</p>
     ${field('refreshMinutes', 'Feeds abrufen alle … Minuten', s.refreshMinutes, { type: 'number', attrs: 'min="5" max="1440"' })}
 
     <h2>${icon('calendar')}Allgemein</h2>

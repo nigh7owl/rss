@@ -2,7 +2,8 @@
 
 import { download, parseFeed, toItems, newFeed, resolveFeed } from './feeds.js';
 import { sendAndLog } from './books.js';
-import { UserError } from './store.js';
+import { UserError, cleanCategory } from './store.js';
+import { feedName } from './summary.js';
 import { addDays, dayOf, localParts } from './days.js';
 
 export class Service {
@@ -30,10 +31,10 @@ export class Service {
   }
 
   /** Feed hinzufügen (Adresse eines Feeds oder einer Webseite mit Feed). */
-  async addFeed(input, now = Date.now()) {
+  async addFeed(input, now = Date.now(), { category = '' } = {}) {
     const { url, parsed, response } = await resolveFeed(input, { fetchImpl: this.fetchImpl });
-    const feed = newFeed(url, parsed, response, now);
-    if (this.store.feed(feed.id)) throw new UserError(`„${this.store.feed(feed.id).title}“ ist schon abonniert.`);
+    const feed = { ...newFeed(url, parsed, response, now), category: cleanCategory(category) };
+    if (this.store.feed(feed.id)) throw new UserError(`„${feedName(this.store.feed(feed.id))}“ ist schon abonniert.`);
     this.store.feeds.push(feed);
     const fresh = this.ingest(feed, parsed, now);
     await this.store.saveFeeds();
@@ -90,19 +91,31 @@ export class Service {
   }
 
   /**
-   * Automatischer Versand: Ist die Uhrzeit erreicht und heute noch nicht gesendet, werden die Feeds abgerufen und
-   * heute und gestern geschickt (gestern fängt Meldungen nach dem letzten Versand ein; unveränderte Tage speichert
-   * Books nicht neu). Läuft der Dienst zur Uhrzeit nicht, holt er den Versand beim nächsten Start nach.
+   * Automatischer Versand, zwei Arten:
+   * - 'daily': Ist die Uhrzeit erreicht und heute noch nicht gesendet, werden die Feeds abgerufen und heute und
+   *   gestern geschickt (gestern fängt Meldungen nach dem letzten Versand ein). Läuft der Dienst zur Uhrzeit nicht,
+   *   holt er den Versand beim nächsten Start nach.
+   * - 'interval': alle `sendHours` Stunden heute; beim ersten Versand eines neuen Tages auch gestern.
+   * Unveränderte Tage speichert Books nicht neu.
    */
   async autoSendDue(now = Date.now()) {
     const { settings, state } = this.store;
     if (!settings.autoSend || !settings.booksUrl || !settings.booksToken) return false;
     const { day, time } = localParts(now, this.tz);
-    if (time < settings.sendTime || state.lastAutoSend === day) return false;
+    let days;
+    if (settings.sendMode === 'interval') {
+      if (state.lastAutoSendAt && now - state.lastAutoSendAt < settings.sendHours * 3_600_000) return false;
+      const first = state.lastAutoSend !== day;
+      days = first ? [addDays(day, -1), day] : [day];
+      state.lastAutoSendAt = now;
+    } else {
+      if (time < settings.sendTime || state.lastAutoSend === day) return false;
+      days = [addDays(day, -1), day];
+    }
     state.lastAutoSend = day;
     await this.store.saveSends();
     await this.refreshAll(now);
-    for (const d of [addDays(day, -1), day]) {
+    for (const d of days) {
       try {
         const r = await sendAndLog(this.store, d, { fetchImpl: this.fetchImpl, now });
         this.log.info?.(`Books: ${d} gesendet (${r.count} Meldungen${r.changed ? '' : ', unverändert'}).`);

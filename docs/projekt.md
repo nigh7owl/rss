@@ -24,11 +24,23 @@ Hier steht alles, was bei der Arbeit an rss zu beachten ist, und was für die Zu
 
 - rss nutzt ausschließlich die vorhandene Schnittstelle „Quellen und Webclipper“ von Books (`/api/sources`, siehe README dort): ein Schlüssel der Art **Quelle**, `PUT /api/sources/files/<Pfad>` mit `Content-Type: text/markdown`, `GET /api/sources` zum Prüfen (`src/books.js`). Books ändert dafür nichts.
 - Books speichert nur bei inhaltlicher Änderung und legt den vorigen Stand in den Versionsverlauf; rss darf deshalb denselben Tag beliebig oft senden. `source` und `source_updated` setzt Books, nicht rss.
-- Eine Markdown-Datei je Tag. Aufbau in Books (Standardpfad `{jahr}/{monat} {monatsname}/{datum} Tageszusammenfassung.md` in `DEFAULT_SETTINGS`): Regal der Quelle → Buch je Jahr → Kapitel je Monat (Ordner „11 November“; Books zeigt „November“ und sortiert nach der Zahl, `cleanName` dort) → Seite je Tag. Jahre ohne Zahl-Präfix sortiert Books numerisch nach dem Namen.
+- Eine Markdown-Datei je Tag, gegliedert nach Kategorie (`## Kategorie`, Feeds ohne Kategorie unter „Weitere“) und Feed (`### Name`); ohne Kategorien nur `## Name`. Meldungen als Liste: fetter Titel mit Link, Uhrzeit, Kurztext in der nächsten Zeile (harter Umbruch). Feeds mit `inSummary: false` fehlen; Feeds mit `fulltext: true` bringen nach der Liste je Meldung mit Volltext einen Abschnitt mit (`groupItems`, `summaryMarkdown` in `src/summary.js`).
+- Ablage: Aufbau in Books (Standardpfad `{jahr}/{monat} {monatsname}/{datum} Tageszusammenfassung.md` in `DEFAULT_SETTINGS`): Regal der Quelle → Buch je Jahr → Kapitel je Monat (Ordner „11 November“; Books zeigt „November“ und sortiert nach der Zahl, `cleanName` dort) → Seite je Tag. Jahre ohne Zahl-Präfix sortiert Books numerisch nach dem Namen.
 - Frontmatter der Zusammenfassung (`summaryMarkdown` in `src/summary.js`): `title` (der Tag ausgeschrieben), `order` = Tag im Monat (immer – sortiert die Seiten im Monatskapitel; in der täglichen Notiz zählt `order` nur innerhalb des Kastens dieser Quelle, stört also trailuma nicht), auf Wunsch `daily: JJJJ-MM-TT` (Books bettet die Seite dann über „Quellen im Tagebuch“ in die tägliche Notiz ein), `tags: [rss]`, `meldungen`, `feeds`, optional `source_url` (eigene Adresse → „Original öffnen“ in Books).
 - Fremder Text im Markdown läuft durch `mdEscape`: neben Markdown auch die Obsidian-Syntax, die Books versteht (`#tag`, `[[…]]`, `$…$`, `==…==`, `%%…%%`), damit Meldungen keine Tags, Links oder Formeln erzeugen.
 - Der Schlüssel steht im Klartext in `settings.json` (Datei mit Rechten 0600), wird im Formular nie angezeigt (nur die ersten Zeichen) und nie an eine neue Adresse geschickt: Ändert sich die Adresse von Books ohne neuen Schlüssel, wird der alte verworfen (`cleanSettings`).
-- Automatischer Versand (`autoSendDue` in `src/service.js`, Standard an, wirkt erst mit Adresse und Schlüssel): einmal am Tag ab der eingestellten Uhrzeit, vorher Feeds abrufen, dann Vortag und Tag senden (der Vortag fängt Meldungen nach dem letzten Versand ein). Der Merker `lastAutoSend` steht in `sends.json` (`_state`), damit ein Neustart nicht doppelt sendet und ein verpasster Versand nachgeholt wird.
+- Automatischer Versand (`autoSendDue` in `src/service.js`, Standard an, wirkt erst mit Adresse und Schlüssel), vorher werden die Feeds abgerufen. `sendMode: 'daily'`: einmal am Tag ab `sendTime`, Vortag und Tag (der Vortag fängt Meldungen nach dem letzten Versand ein). `sendMode: 'interval'`: alle `sendHours` Stunden der laufende Tag, beim ersten Versand eines neuen Tages auch der Vortag. Die Merker `lastAutoSend` (Tag) und `lastAutoSendAt` (Zeitpunkt) stehen in `sends.json` (`_state`), damit ein Neustart nicht doppelt sendet und ein verpasster Versand nachgeholt wird.
+
+### Feeds und Kategorien
+
+- Ein Feed hat neben dem Titel aus dem Feed (`title`) optional einen eigenen Namen (`name`, Anzeige über `feedName`), eine Kategorie (`category`, freier Text, leer = ohne Kategorie), `inSummary` (Standard an) und `fulltext` (Standard aus). Bearbeitet wird unter `/feeds/<id>`, abbestellen nur dort.
+- Kategorien sind keine eigene Liste: Es gibt die, die an Feeds vergeben sind (`store.categories()`). Sortierung alphabetisch, „ohne Kategorie“ zuletzt. Filter der Tagesseite über `?kategorie=Name` (`-` = ohne Kategorie).
+- Ansicht der Tagesseite („Nach Feeds“/„Nach Uhrzeit“, „Kompakt“/„Mit Kurztext“) wählt jede Person im Browser (`rss-view`, `rss-text` in `localStorage`, gesetzt von `public/theme.js` vor dem ersten Zeichnen). Beide Ansichten stehen im HTML, CSS blendet um.
+
+### Volltext
+
+- Volltext kommt nur aus dem Feed (`content:encoded`, Atom `content`, sonst eine lange `description`), gespeichert als HTML in `item.content` (`fullContent` in `src/feeds.js`: nur wenn deutlich länger als der Kurztext, höchstens 200 000 Zeichen).
+- `src/fulltext.js` liest das HTML in einfache Blöcke und gibt daraus sicheres HTML (Leseansicht `/meldung/<id>`) und Markdown (für Books) aus. Nur bekannte Auszeichnungen, Links und Bilder nur `http`/`https`; fremde Bilder zeigt die Leseansicht als Link (CSP). Überschriften im Volltext werden im Markdown fett, damit sie die Gliederung der Tagesseite nicht stören.
 
 ### Tage und Meldungen
 
@@ -44,10 +56,8 @@ Hier steht alles, was bei der Arbeit an rss zu beachten ist, und was für die Zu
 
 ## Ideen für später
 
-- Volltext der Artikel: aus dem Feed (`content:encoded`, Atom `content`), sofern vorhanden, sonst die Artikelseite abrufen und den Hauptinhalt nach Markdown wandeln – in der Tagesdatei zu lang, eher als eigene Seiten je Artikel unter dem Tag.
+- Volltext auch für Feeds, die ihn nicht mitliefern: die Artikelseite abrufen und den Hauptinhalt herauslösen. Volltexte eventuell als eigene Seiten je Artikel unter dem Tag statt in der Tagesdatei.
 
 - OPML-Import und -Export der Feeds.
 - Gelesen/ungelesen und eine Suche über alle Meldungen.
-- Feeds in Gruppen (z. B. „Nachrichten“, „Technik“) – in der Zusammenfassung als eigene Abschnitte.
 - Wochenzusammenfassung als eigene Seite in Books.
-- Je Feed abschaltbar, ob er in die Zusammenfassung kommt.
