@@ -5,8 +5,11 @@ Ein kleiner RSS-Leser im schlichten Stil von [Books](https://github.com/nigh7owl
 ## Funktionen
 
 - **Feeds abonnieren:** RSS 2.0, RSS 1.0 (RDF) und Atom. Statt der Feed-Adresse reicht auch die Adresse der Webseite, wenn sie auf ihren Feed verweist.
-- **Tagesansicht:** alle Meldungen eines Tages, nach Feed gruppiert, mit Uhrzeit und Kurztext; links die letzten Tage mit Anzahl, rechts die Aktionen. Vor- und zurückblättern, „Heute“.
-- **An Books senden:** **automatisch jeden Tag** zur eingestellten Uhrzeit (Standard 23:30, eingeschaltet, sobald Adresse und Schlüssel eingetragen sind; dabei auch der Vortag, falls nach dem letzten Versand noch etwas kam) oder von Hand je Tag. Eine Markdown-Datei je Tag. Books speichert nur, wenn sich etwas geändert hat; der vorige Stand bleibt im Versionsverlauf der Seite.
+- **Kategorien:** Jeder Feed kann einer Kategorie angehören (z. B. „Nachrichten“, „Technik“). Tagesansicht, Feed-Liste und Zusammenfassung sind danach gegliedert; links lässt sich der Tag auf eine Kategorie beschränken.
+- **Feeds bearbeiten:** eigener kurzer Name statt des langen Titels aus dem Feed, Kategorie, ob der Feed in die Zusammenfassung kommt und ob sein Volltext mitgeht.
+- **Tagesansicht:** alle Meldungen eines Tages – **nach Feeds** (einklappbar) oder **nach Uhrzeit**, **kompakt** oder **mit Kurztext** (die Wahl merkt sich der Browser); links Kategorien und die letzten Tage, rechts die Aktionen und Feeds mit Fehlern. Vor- und zurückblättern, „Heute“.
+- **Volltext:** Liefert ein Feed den ganzen Artikel mit (`content:encoded` bzw. Atom `content`), lässt er sich in RSS lesen (Symbol rechts neben der Meldung) und auf Wunsch je Feed mit an Books schicken. Artikelseiten selbst ruft RSS nicht ab.
+- **An Books senden:** **automatisch** – einmal am Tag zur eingestellten Uhrzeit (Standard 23:30; dabei auch der Vortag, falls nach dem letzten Versand noch etwas kam) oder **alle x Stunden** (der laufende Tag, beim ersten Mal nach Mitternacht auch der Vortag) – eingeschaltet, sobald Adresse und Schlüssel eingetragen sind. Oder von Hand je Tag. Eine Markdown-Datei je Tag. Books speichert nur, wenn sich etwas geändert hat; der vorige Stand bleibt im Versionsverlauf der Seite.
 - **Ordnung in Books:** im Regal der Quelle ein **Buch je Jahr**, darin ein **Kapitel je Monat** und eine **Seite je Tag**, alles in der richtigen Reihenfolge.
 - **Im Tagebuch von Books:** Die Zusammenfassung trägt `daily: JJJJ-MM-TT` – ist in Books „Quellen im Tagebuch“ an, erscheint sie in der täglichen Notiz.
 - **Markdown herunterladen** und als Vorschau ansehen, genau so, wie es an Books geht.
@@ -77,19 +80,26 @@ meldungen: 3
 feeds: 2
 ---
 
-3 Meldungen aus 2 Feeds
+**3 Meldungen** aus 2 Feeds – Nachrichten 2 · Technik 1
 
-## heise online
+## Nachrichten
 
-- 07:30 · [Node.js 26 erschienen](https://www.heise.de/…)
-  Die neue Version bringt einen schnelleren Test-Runner …
+### Tagesschau
 
-## Tagesschau
-
-- 05:40 · [Wetter: Erster Schnee in den Alpen](https://www.tagesschau.de/…)
+- **[Wetter: Erster Schnee in den Alpen](https://www.tagesschau.de/…)** · 05:40  
   Oberhalb von 1200 Metern fällt am Wochenende Schnee.
-- 08:30 · [Bundestag beschließt Haushalt für 2027](https://www.tagesschau.de/…)
+
+- **[Bundestag beschließt Haushalt für 2027](https://www.tagesschau.de/…)** · 08:30
+
+## Technik
+
+### heise online
+
+- **[Node.js 26 erschienen](https://www.heise.de/…)** · 07:30  
+  Die neue Version bringt einen schnelleren Test-Runner …
 ```
+
+Ohne Kategorien entfällt die oberste Ebene (`## Feed`). Ist bei einem Feed „Volltext an Books“ an, folgt nach der Liste je Meldung mit Volltext ein eigener Abschnitt (`#### Titel`, Uhrzeit, Text als Markdown).
 
 `source` und `source_updated` ergänzt Books beim Speichern. Die Seite ist in Books schreibgeschützt (sie gehört der Quelle); mit „Eigene Adresse“ in den Einstellungen zeigt Books „Original öffnen“ mit einem Link zurück auf den Tag in RSS. Zeichen, die Books als Markdown oder Obsidian-Syntax lesen würde (`#tag`, `[[…]]`, `$…$` …), werden in Titeln und Kurztexten entschärft.
 
@@ -114,15 +124,15 @@ RSS_TZ=Europe/Berlin
 RSS_PASSWORD=
 ```
 
-Der Container läuft als `RSS_UID:RSS_GID` (Standard 1000:1000); diesem Benutzer muss `RSS_DIR` gehören. Laufen Books und RSS in derselben Compose-Umgebung, ist die Adresse von Books der Dienstname, z. B. `http://books:3000`.
+Der Container läuft als `RSS_UID:RSS_GID` (Standard 1000:1000); diesem Benutzer muss `RSS_DIR` gehören. Darf RSS dort nicht schreiben, zeigt jede Seite einen Hinweis mit dem Benutzer, als der RSS läuft – Änderungen gingen sonst beim Neustart verloren. Abhilfe z. B. `sudo chown -R 1026:100 /pfad/zu/rss-daten` oder `RSS_UID`/`RSS_GID` passend setzen. Laufen Books und RSS in derselben Compose-Umgebung, ist die Adresse von Books der Dienstname, z. B. `http://books:3000`.
 
 ## Daten
 
 | Datei | Inhalt |
 | --- | --- |
 | `settings.json` | Einstellungen, auch Adresse und Schlüssel für Books (Rechte 0600) |
-| `feeds.json` | abonnierte Feeds mit Abrufstatus |
-| `items.json` | Meldungen der aufbewahrten Tage |
+| `feeds.json` | abonnierte Feeds mit Abrufstatus, Name, Kategorie und Schaltern |
+| `items.json` | Meldungen der aufbewahrten Tage (mit Volltext, sofern der Feed ihn liefert) |
 | `sends.json` | wann welcher Tag an Books ging (und Fehler) |
 
 ## Datenschutz und Sicherheit
@@ -141,7 +151,8 @@ npm test
 | Datei | Inhalt |
 | --- | --- |
 | `src/feeds.js` | Feeds abrufen und lesen (RSS, RDF, Atom), Feed-Suche in Webseiten |
-| `src/summary.js` | Tageszusammenfassung als Markdown |
+| `src/summary.js` | Tageszusammenfassung als Markdown, Gliederung nach Kategorie und Feed |
+| `src/fulltext.js` | Volltext: HTML aus dem Feed → sicheres HTML und Markdown |
 | `src/books.js` | Anbindung an Books (`/api/sources`) |
 | `src/service.js` | Abrufen, Aufräumen, Zeitplan |
 | `src/store.js` | JSON-Dateien, Einstellungen prüfen |

@@ -79,14 +79,16 @@ export async function sendSummary(store, day, { fetchImpl = fetch, now = Date.no
 
 /** Senden und das Ergebnis (auch Fehler) im Protokoll vermerken. */
 export async function sendAndLog(store, day, opts = {}) {
+  let result;
   try {
-    const result = await sendSummary(store, day, opts);
-    store.sends[day] = { ...result, ok: true };
-    await store.saveSends();
-    return store.sends[day];
+    result = await sendSummary(store, day, opts);
   } catch (err) {
     store.sends[day] = { ...(store.sends[day] ?? {}), day, ok: false, error: err.message, at: opts.now ?? Date.now() };
     await store.saveSends();
     throw err;
   }
+  // Gesendet ist gesendet – scheitert danach nur das Speichern des Protokolls, meldet das der Fehler beim Schreiben.
+  store.sends[day] = { ...result, ok: true };
+  await store.saveSends();
+  return store.sends[day];
 }

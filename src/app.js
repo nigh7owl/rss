@@ -5,11 +5,11 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UserError, cleanSettings } from './store.js';
+import { UserError, cleanSettings, cleanFeedEdit } from './store.js';
 import { checkBooks, sendAndLog } from './books.js';
-import { summaryMarkdown, summaryPath } from './summary.js';
+import { summaryMarkdown, summaryPath, feedName } from './summary.js';
 import { dayOf, isDay } from './days.js';
-import { dayView, feedsView, settingsView, errorView } from './views.js';
+import { dayView, feedsView, feedEditView, itemView, settingsView, errorView } from './views.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -69,7 +69,8 @@ export function createApp({ store, service, password = process.env.RSS_PASSWORD 
 
   const ctx = () => {
     const { settings } = store;
-    return { store, settings, today: dayOf(Date.now(), settings.timezone), counts: store.dayCounts() };
+    const now = Date.now();
+    return { store, settings, now, today: dayOf(now, settings.timezone), counts: store.dayCounts() };
   };
   const markdownOf = (day) => summaryMarkdown(day, store.itemsOfDay(day), store.feeds, store.settings, { appUrl: store.settings.appUrl });
   const dayParam = (req) => {
@@ -82,7 +83,10 @@ export function createApp({ store, service, password = process.env.RSS_PASSWORD 
 
   app.get('/tag/:day', (req, res) => {
     const day = dayParam(req);
-    res.send(dayView(ctx(), day, { markdown: markdownOf(day), msg: msgOf(req) }));
+    // ?kategorie=Name filtert, „-“ steht für „ohne Kategorie“
+    const raw = typeof req.query.kategorie === 'string' ? req.query.kategorie : null;
+    const category = raw === null ? null : raw === '-' ? '' : raw.slice(0, 40);
+    res.send(dayView(ctx(), day, { markdown: markdownOf(day), msg: msgOf(req), category }));
   });
 
   app.get('/markdown/:day', (req, res) => {
@@ -95,12 +99,13 @@ export function createApp({ store, service, password = process.env.RSS_PASSWORD 
 
   app.post('/tag/:day/senden', async (req, res) => {
     const day = dayParam(req);
+    const back = backTo(req.body.back, `/tag/${day}`);
     try {
       const r = await sendAndLog(store, day, { fetchImpl });
-      res.redirect(withMsg(`/tag/${day}`, r.changed ? `An Books gesendet: ${r.rel}` : `Books hat die Zusammenfassung schon in diesem Stand (${r.rel}).`));
+      res.redirect(withMsg(back, r.changed ? `An Books gesendet: ${r.rel}` : `Books hat die Zusammenfassung schon in diesem Stand (${r.rel}).`));
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
-      res.redirect(withMsg(`/tag/${day}`, err.message, 'warnung'));
+      res.redirect(withMsg(back, err.message, 'warnung'));
     }
   });
 
@@ -116,22 +121,44 @@ export function createApp({ store, service, password = process.env.RSS_PASSWORD 
 
   app.post('/feeds', async (req, res) => {
     const input = String(req.body.url ?? '').trim();
+    const category = String(req.body.category ?? '');
     try {
-      const { feed, fresh } = await service.addFeed(input);
-      res.redirect(withMsg('/feeds', `„${feed.title}“ abonniert – ${fresh === 1 ? 'eine Meldung' : `${fresh} Meldungen`} übernommen.`));
+      const { feed, fresh } = await service.addFeed(input, Date.now(), { category });
+      res.redirect(withMsg('/feeds', `„${feedName(feed)}“ abonniert – ${fresh === 1 ? 'eine Meldung' : `${fresh} Meldungen`} übernommen.`));
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
-      res.status(err.status === 502 || err.status === 413 ? 422 : err.status).send(feedsView(ctx(), { msg: { text: err.message, kind: 'warnung' }, value: input }));
+      res.status(err.status === 502 || err.status === 413 ? 422 : err.status).send(feedsView(ctx(), { msg: { text: err.message, kind: 'warnung' }, value: input, category }));
     }
   });
 
-  app.post('/feeds/:id/entfernen', async (req, res) => {
+  const feedParam = (req) => {
     const feed = store.feed(req.params.id);
     if (!feed) throw new UserError('Diesen Feed gibt es nicht.', 404);
+    return feed;
+  };
+
+  app.get('/feeds/:id', (req, res) => res.send(feedEditView(ctx(), feedParam(req), { msg: msgOf(req) })));
+
+  app.post('/feeds/:id', async (req, res) => {
+    const feed = feedParam(req);
+    Object.assign(feed, cleanFeedEdit(req.body, feed));
+    await store.saveFeeds();
+    res.redirect(withMsg('/feeds', `„${feedName(feed)}“ gespeichert.`));
+  });
+
+  app.post('/feeds/:id/entfernen', async (req, res) => {
+    const feed = feedParam(req);
     store.removeFeed(feed.id);
     await store.saveFeeds();
     await store.saveItems();
-    res.redirect(withMsg('/feeds', `„${feed.title}“ abbestellt.`));
+    res.redirect(withMsg('/feeds', `„${feedName(feed)}“ abbestellt.`));
+  });
+
+  // ---------------------------------------------------------------- Meldung mit Volltext
+  app.get('/meldung/:id', (req, res) => {
+    const item = store.items.find((i) => i.id === req.params.id);
+    if (!item) throw new UserError('Diese Meldung gibt es nicht (mehr).', 404);
+    res.send(itemView(ctx(), item));
   });
 
   // ---------------------------------------------------------------- Einstellungen

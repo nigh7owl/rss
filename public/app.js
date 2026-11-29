@@ -23,3 +23,29 @@
   });
   label();
 })();
+
+// Umschalter der Tagesseite: „Nach Feeds“/„Nach Uhrzeit“ und „Kompakt“/„Mit Kurztext“ (im Browser gemerkt)
+(function () {
+  var DEFAULTS = { view: 'feeds', text: 'kompakt' };
+  var root = document.documentElement;
+  var buttons = document.querySelectorAll('[data-set]');
+  var sync = function () {
+    buttons.forEach(function (b) {
+      var parts = b.dataset.set.split(':');
+      b.setAttribute('aria-pressed', String((root.dataset[parts[0]] || DEFAULTS[parts[0]]) === parts[1]));
+    });
+  };
+  buttons.forEach(function (b) {
+    b.addEventListener('click', function () {
+      var parts = b.dataset.set.split(':');
+      if (parts[1] === DEFAULTS[parts[0]]) delete root.dataset[parts[0]];
+      else root.dataset[parts[0]] = parts[1];
+      try {
+        if (parts[1] === DEFAULTS[parts[0]]) localStorage.removeItem('rss-' + parts[0]);
+        else localStorage.setItem('rss-' + parts[0], parts[1]);
+      } catch (e) {}
+      sync();
+    });
+  });
+  sync();
+})();

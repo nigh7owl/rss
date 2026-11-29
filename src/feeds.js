@@ -5,10 +5,11 @@ import { XMLParser } from 'fast-xml-parser';
 import { UserError, feedId, itemId } from './store.js';
 import { dayOf } from './days.js';
 
-export const USER_AGENT = 'rss/0.1 (kleiner Feed-Leser für Books)';
+export const USER_AGENT = 'rss/0.2 (kleiner Feed-Leser für Books)';
 const MAX_BYTES = 10 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const EXCERPT_LEN = 220;
+const MAX_CONTENT = 200_000; // Höchstlänge des gespeicherten Volltexts (HTML) je Meldung
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -57,6 +58,16 @@ export function excerpt(html, length = EXCERPT_LEN) {
   const cut = text.slice(0, length);
   const space = cut.lastIndexOf(' ');
   return `${(space > length * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.–-]+$/, '')} …`;
+}
+
+/**
+ * Volltext einer Meldung (HTML, wie ihn der Feed liefert) – nur wenn er deutlich mehr ist als der Kurztext,
+ * sonst leer. Gekürzt auf MAX_CONTENT Zeichen.
+ */
+export function fullContent(html) {
+  const raw = String(html ?? '');
+  if (plainText(raw).length < EXCERPT_LEN + 80) return '';
+  return raw.length > MAX_CONTENT ? raw.slice(0, MAX_CONTENT) : raw;
 }
 
 /** Wert eines XML-Knotens als Text (Atom: `<title type="html">` kommt als Objekt mit #text). */
@@ -138,6 +149,7 @@ export function parseFeed(xml, base = undefined) {
         link,
         dateRaw: text(item.pubDate || item['dc:date'] || item.date || item.updated),
         summary: text(item.description) || text(item['content:encoded']),
+        content: text(item['content:encoded']) || text(item.description),
       });
     }
   } else if (doc.feed) {
@@ -152,6 +164,7 @@ export function parseFeed(xml, base = undefined) {
         link,
         dateRaw: text(entry.published || entry.updated || entry.issued || entry.modified),
         summary: text(entry.summary) || text(entry.content),
+        content: text(entry.content) || text(entry.summary),
       });
     }
   } else {
@@ -170,6 +183,7 @@ export function parseFeed(xml, base = undefined) {
         link,
         date: parseDate(e.dateRaw),
         summary: excerpt(e.summary),
+        content: fullContent(e.content),
       };
     }).filter((e) => e.title || e.link),
   };
@@ -248,6 +262,7 @@ export function toItems(feed, parsed, { now = Date.now(), tz }) {
       title: e.title || e.link,
       link: e.link,
       summary: e.summary,
+      ...(e.content ? { content: e.content } : {}),
       time,
       day: dayOf(time, tz),
       dated: Boolean(e.date),

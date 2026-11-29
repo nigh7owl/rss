@@ -20,8 +20,10 @@ export const DEFAULT_SETTINGS = {
   booksPath: '{jahr}/{monat} {monatsname}/{datum} Tageszusammenfassung.md', // Pfad im Zielordner: Buch je Jahr, Kapitel je Monat
   booksDaily: true, // `daily:` ins Frontmatter → Books bettet die Zusammenfassung in die tägliche Notiz ein
   booksExcerpts: true, // Kurztext unter jeder Meldung
-  autoSend: true, // täglich automatisch senden (sobald Adresse und Schlüssel eingetragen sind)
-  sendTime: '23:30', // Uhrzeit dafür
+  autoSend: true, // automatisch senden (sobald Adresse und Schlüssel eingetragen sind)
+  sendMode: 'daily', // 'daily': einmal am Tag zur Uhrzeit; 'interval': alle `sendHours` Stunden
+  sendTime: '23:30', // Uhrzeit für 'daily'
+  sendHours: 3, // Abstand für 'interval'
   appUrl: '', // eigene Adresse (optional) – Books zeigt dann „Original öffnen“
 };
 
@@ -97,7 +99,27 @@ export function cleanSettings(input, current) {
   const time = String(input.sendTime ?? current.sendTime).trim();
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new UserError('Uhrzeit bitte als HH:MM angeben, z. B. 23:30.');
   next.sendTime = time;
+  next.sendMode = input.sendMode === 'interval' ? 'interval' : input.sendMode === 'daily' ? 'daily' : current.sendMode ?? 'daily';
+  const hours = Number(input.sendHours ?? current.sendHours ?? DEFAULT_SETTINGS.sendHours);
+  if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new UserError('Senden alle … Stunden: zwischen 1 und 24.');
+  next.sendHours = hours;
   return next;
+}
+
+/** Ein Feld für Kategorie oder Namen: eine Zeile, ohne Steuerzeichen, gekürzt. */
+const oneLine = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+export const cleanCategory = (value) => oneLine(value, 40);
+
+/** Feed bearbeiten: eigener Name, Kategorie, in der Zusammenfassung, Volltext an Books. */
+export function cleanFeedEdit(input, feed) {
+  const name = oneLine(input.name, 80);
+  return {
+    // Gleicht der Name dem Titel aus dem Feed, bleibt er leer (dann folgt er dem Feed)
+    name: name === feed.title ? '' : name,
+    category: cleanCategory(input.category),
+    inSummary: Boolean(input.inSummary),
+    fulltext: Boolean(input.fulltext),
+  };
 }
 
 export class Store {
@@ -109,6 +131,7 @@ export class Store {
     this.sends = {};
     this.state = {}; // interne Merker (z. B. letzter automatischer Versand)
     this.queue = Promise.resolve();
+    this.writeError = ''; // gesetzt, solange im Datenordner nicht gespeichert werden kann
   }
 
   async load() {
@@ -120,7 +143,31 @@ export class Store {
     this.state = sends._state ?? {};
     delete sends._state;
     this.sends = sends;
+    await this.checkWritable();
     return this;
+  }
+
+  /** Beim Start prüfen, ob im Datenordner gespeichert werden kann – sonst gingen alle Änderungen beim Neustart verloren. */
+  async checkWritable() {
+    const probe = path.join(this.dir, `.schreibtest.${process.pid}.tmp`);
+    try {
+      await fs.writeFile(probe, '', { mode: 0o600 });
+      await fs.rm(probe, { force: true });
+      this.writeError = '';
+    } catch (err) {
+      this.writeError = this.describeWriteError(err);
+      console.error(`Achtung: ${this.writeError}`);
+    }
+  }
+
+  /** Verständliche Meldung für einen Fehler beim Schreiben. */
+  describeWriteError(err) {
+    if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS') {
+      const who = typeof process.getuid === 'function' ? ` (rss läuft als Benutzer ${process.getuid()}:${process.getgid()})` : '';
+      return `Keine Schreibrechte im Datenordner ${this.dir}${who}. Änderungen gehen beim Neustart verloren. Unter Docker muss der Ordner dem Benutzer RSS_UID:RSS_GID gehören (Synology meist 1026:100).`;
+    }
+    if (err.code === 'ENOSPC') return `Kein Speicherplatz mehr im Datenordner ${this.dir}. Änderungen gehen beim Neustart verloren.`;
+    return `Speichern im Datenordner ${this.dir} fehlgeschlagen (${err.message}). Änderungen gehen beim Neustart verloren.`;
   }
 
   async read(name, fallback) {
@@ -139,8 +186,15 @@ export class Store {
     // Ein Fehler beim vorigen Schreiben hält die folgenden nicht auf
     this.queue = this.queue.catch(() => {}).then(async () => {
       const tmp = `${file}.${process.pid}.tmp`;
-      await fs.writeFile(tmp, json, { mode: 0o600 });
-      await fs.rename(tmp, file);
+      try {
+        await fs.writeFile(tmp, json, { mode: 0o600 });
+        await fs.rename(tmp, file);
+        this.writeError = '';
+      } catch (err) {
+        await fs.rm(tmp, { force: true }).catch(() => {});
+        this.writeError = this.describeWriteError(err);
+        throw new UserError('Speichern fehlgeschlagen – siehe Hinweis oben.', 500);
+      }
     });
     return this.queue;
   }
@@ -190,6 +244,11 @@ export class Store {
     this.items = this.items.filter((i) => i.day >= firstDay);
     for (const day of Object.keys(this.sends)) if (day < firstDay) delete this.sends[day];
     return before - this.items.length;
+  }
+
+  /** Alle vergebenen Kategorien, sortiert (ohne die leere). */
+  categories() {
+    return [...new Set(this.feeds.map((f) => String(f.category ?? '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' }));
   }
 
   removeFeed(id) {

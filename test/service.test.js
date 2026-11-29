@@ -58,6 +58,27 @@ test('automatischer Versand: einmal am Tag ab der Uhrzeit, heute und gestern', a
   assert.equal(await service.autoSendDue(Date.parse('2026-11-21T22:50:00Z')), false, 'abgeschaltet');
 });
 
+test('automatisch senden alle x Stunden; beim ersten Mal am Tag auch den Vortag', async (t) => {
+  const puts = [];
+  const books = await testServer((req) => {
+    puts.push(decodeURIComponent(req.url));
+    return { status: 201, body: { rel: 'x.md', changed: true } };
+  });
+  t.after(books.close);
+  const store = await tempStore({ booksUrl: books.url, booksToken: 'books_x', autoSend: true, sendMode: 'interval', sendHours: 3, booksPath: '{datum}.md' });
+  const service = new Service(store, { log: quiet });
+  const at = (iso) => Date.parse(iso);
+  const days = () => puts.splice(0).map((u) => u.match(/\d{4}-\d\d-\d\d/)[0]);
+  assert.equal(await service.autoSendDue(at('2026-11-20T08:00:00Z')), true, 'erster Versand sofort');
+  assert.deepEqual(days(), ['2026-11-19', '2026-11-20']);
+  assert.equal(await service.autoSendDue(at('2026-11-20T10:59:00Z')), false, 'noch keine 3 Stunden');
+  assert.equal(await service.autoSendDue(at('2026-11-20T11:00:00Z')), true);
+  assert.deepEqual(days(), ['2026-11-20'], 'am selben Tag nur heute');
+  assert.equal(await service.autoSendDue(at('2026-11-20T23:30:00Z')), true, '00:30 in Berlin: neuer Tag');
+  assert.deepEqual(days(), ['2026-11-20', '2026-11-21'], 'beim ersten Mal am neuen Tag auch gestern');
+  assert.throws(() => cleanSettings({ ...store.settings, sendMode: 'interval', sendHours: '25' }, store.settings));
+});
+
 test('Einstellungen prüfen; Schlüssel nie an eine neue Adresse', () => {
   const cur = { ...DEFAULT_SETTINGS, booksUrl: 'http://nas:3000', booksToken: 'books_alt' };
   const base = { ...cur, booksToken: '', booksDaily: '1', autoSend: undefined }; // nicht angehakt = fehlt im Formular
